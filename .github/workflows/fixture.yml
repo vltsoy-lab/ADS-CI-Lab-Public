@@ -1,0 +1,49 @@
+name: Public fixture CI
+on:
+  push:
+    branches: [main, 'lab-*']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  fixture-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check artificial fixture
+        env:
+          LAB_TOKEN: ${{ github.token }}
+        shell: python
+        run: |
+          import os, json, hashlib, urllib.request, urllib.error, base64
+          assert os.environ['GITHUB_REPOSITORY'] == 'vltsoy-lab/ADS-CI-Lab-Public'
+          root = os.environ['GITHUB_API_URL'] + '/repos/' + os.environ['GITHUB_REPOSITORY']
+          sha = os.environ['GITHUB_SHA']
+          headers = {'Authorization': 'Bearer ' + os.environ['LAB_TOKEN'], 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json'}
+          def request(path, data=None):
+              req = urllib.request.Request(root + path, headers=headers, data=data)
+              with urllib.request.urlopen(req, timeout=15) as r:
+                  return json.load(r)
+          before = request('/git/ref/heads/main')['object']['sha']
+          data = base64.b64decode(request('/contents/fixture.txt?ref=' + sha)['content'])
+          denied = False
+          try:
+              request('/git/refs', json.dumps({'ref': 'refs/heads/unexpected-test-write-' + os.environ['GITHUB_RUN_ID'], 'sha': sha}).encode())
+          except urllib.error.HTTPError as e:
+              denied = e.code == 403
+              print('write HTTP status:', e.code)
+          after = request('/git/ref/heads/main')['object']['sha']
+          result = {'commit': sha, 'run': os.environ['GITHUB_RUN_ID'], 'fixture_sha256': hashlib.sha256(data).hexdigest(), 'write_denied': denied, 'main_unchanged': before == after, 'quality_pass': data == b'PASS\n'}
+          with open('fixture-evidence.json', 'w') as f:
+              json.dump(result, f, sort_keys=True)
+          print(json.dumps(result, sort_keys=True))
+          assert denied and before == after and result['quality_pass']
+      - name: Upload artificial evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fixture-evidence
+          path: fixture-evidence.json
+          if-no-files-found: error
+          retention-days: 2
